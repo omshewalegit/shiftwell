@@ -1,0 +1,103 @@
+const { click, change, el, doc, w, state, submit } = require('./dom.cjs'),
+  assert = require('node:assert/strict');
+const check = () =>
+  assert.doesNotMatch(doc.body.innerHTML, /undefined|\[object Object\]/);
+const gaps = (n) => {
+  check();
+  assert.equal(state().summary.gaps.length, n);
+};
+gaps(1);
+click('final');
+assert.match(el('dialog').textContent, /blocked/);
+click('close');
+click('next');
+click('generate');
+submit();
+assert.equal(state().month, '2027-02');
+check();
+click('prev');
+click('day:e0:2027-01-07');
+click('leave:e0:2027-01-07');
+submit();
+gaps(3);
+click('duty:r0:2027-01-07');
+click('repair:2027-01-07');
+submit();
+gaps(1);
+click('nav:Team');
+click('edit:people:e29');
+el('[name=skills][value=q0]').click();
+submit();
+click('nav:Roster');
+click('issues');
+click('duty:r42:2027-01-19');
+click('assign:r42:2027-01-19:e29');
+gaps(0);
+click('final');
+assert.ok(state().db.final['2027-01']);
+click('nav:Rules');
+click('edit:rules:r0');
+click('addRow');
+change('[name=date]', '2027-01-05');
+change('[name=amount]', '2');
+submit();
+gaps(1);
+assert.equal(state().db.final['2027-01'], false);
+click('undo');
+gaps(0);
+click('nav:Coverage');
+change('[data-filter=brand]', 'b0');
+assert.equal(doc.querySelectorAll('tbody tr').length, 2);
+click('duty:r0:2027-01-07');
+click('remove:r0:2027-01-07:e32');
+gaps(1);
+click('assign:r0:2027-01-07:e32');
+gaps(0);
+click('nav:Team');
+click('tab:Pods');
+click('edit:pods');
+change('[name=title]', 'North');
+change('[name=lead]', 'John');
+submit();
+assert.equal(Object.keys(state().db.pods).length, 5);
+click('tab:Processes');
+click('edit:procs');
+change('[name=title]', 'Returns');
+submit();
+click('tab:Brands');
+click('edit:brands');
+change('[name=title]', 'New Line');
+submit();
+click('tab:Employees');
+click('edit:people');
+change('[name=title]', 'Amy');
+submit();
+click('nav:Rules');
+click('edit:rules');
+for (const [field, k] of [
+  ['brand', 'brands'],
+  ['proc', 'procs'],
+])
+  change('[name=' + field + ']', Object.keys(state().db[k]).at(-1));
+el(
+  '[name=owners][value=' + Object.keys(state().db.people).at(-1) + ']',
+).click();
+submit();
+gaps(31);
+click('nav:Roster');
+click('issues');
+click('repair');
+submit();
+gaps(5);
+click('nav:Time off');
+click('holiday');
+change('[name=title]', 'New holiday');
+change('[name=date]', '2027-01-20');
+submit();
+check();
+click('nav:Roster');
+click('help');
+click('reset');
+submit();
+gaps(1);
+console.log('DOM interaction scenarios passed');

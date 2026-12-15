@@ -1,0 +1,11 @@
+{
+  "name": "shiftwell-roster",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "test": "node --test tests/engine.test.js && node tests/workflow.cjs"
+  },
+  "devDependencies": {
+    "jsdom": "31.3.0"
+  }
+}

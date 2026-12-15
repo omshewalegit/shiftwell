@@ -32,8 +32,13 @@ const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
     six: 'Mon–Sat except holidays',
   };
 const timeTypes = ['Planned leave', 'Comp-off', 'Unavailable', 'Weekly off'];
-const fmt = (d, keys = { weekday: 'short', day: 'numeric', month: 'short' }) =>
-  new Date(d + 'T12:00:00Z').toLocaleDateString('en-GB', { ...keys, timeZone: 'UTC' });
+const formatters = new Map();
+function fmt(d, keys = { weekday: 'short', day: 'numeric', month: 'short' }) {
+  const id = JSON.stringify(keys);
+  if (!formatters.has(id))
+    formatters.set(id, new Intl.DateTimeFormat('en-GB', { ...keys, timeZone: 'UTC' }));
+  return formatters.get(id).format(new Date(d + 'T12:00:00Z'));
+}
 const monthName = () => fmt(month + '-01', { month: 'long', year: 'numeric' });
 const tabs = {
   Roster: 'CalendarDays',
@@ -52,16 +57,33 @@ let db,
   summary,
   saved = true,
   timer;
+let damaged = false,
+  storageWarning = '',
+  lastRaw = null,
+  gridPage = 0;
+function seed() {
+  const state = sample();
+  state.months['2027-01'] = generate(state, '2027-01');
+  return state;
+}
 try {
-  db = JSON.parse(localStorage.getItem(storeKey));
+  lastRaw = localStorage.getItem(storeKey);
+  const period = localStorage.getItem('shiftwell-period');
+  if (Planner.monthOK(period)) month = period;
+  if (lastRaw !== null) db = RosterSchema.validate(JSON.parse(lastRaw));
 } catch {
+  damaged = lastRaw !== null;
   saved = false;
+  storageWarning = damaged
+    ? 'The saved roster failed validation. This is a temporary sample. Restore a checkpoint or reset the sample to resume saving.'
+    : 'Browser storage is unavailable. Changes are temporary.';
 }
 if (!db) {
-  db = sample();
-  db.months[month] = generate(db, month);
-  save();
+  db = seed();
+  month = '2027-01';
+  if (saved) save();
 }
+
 const byId = (table, id) => esc(db[table][id]?.name || '—');
 const brand = (r) => byId('brands', r.brand),
   proc = (r) => byId('procs', r.proc);
@@ -85,60 +107,102 @@ function notify(msg) {
   timer = setTimeout(() => $('toast').classList.remove('show'), 4800);
 }
 function save() {
+  if (damaged) return;
   try {
-    localStorage.setItem(storeKey, JSON.stringify(db));
+    const raw = JSON.stringify(db);
+    if (localStorage.getItem(storeKey) !== lastRaw) {
+      const latest = localStorage.getItem(storeKey);
+      db = latest === null ? seed() : RosterSchema.validate(JSON.parse(latest));
+      lastRaw = latest;
+      undo = null;
+      closeModal();
+      render();
+      notify('Another tab changed this roster. Review the latest data and retry.');
+      return false;
+    }
+    localStorage.setItem(storeKey, raw);
+    lastRaw = raw;
     saved = true;
+    storageWarning = '';
   } catch {
     saved = false;
+    storageWarning =
+      'Local storage failed. Changes are temporary. Export your roster before leaving.';
   }
+  return true;
 }
 function analyze() {
-  const stats = { filled: 0, needed: 0, gaps: [], preferences: [], backups: 0, days: {}, off: 0 };
-  for (const d of dates(month)) {
-    const a = inspect(db, d, db.months[month]?.[d]);
-    stats.days[d] = a;
-    stats.filled += a.filled;
-    stats.needed += a.needed;
-    stats.gaps.push(...a.gaps);
-    stats.preferences.push(...a.preferences);
-    for (const [k, v] of Object.entries(a.clean))
-      stats.backups += v.filter((id) => !db.rules[k].owners.includes(id)).length;
-    stats.off += vals(db.people).filter((e) => e.time[d]).length;
-  }
-  return stats;
+  return Planner.audit(db, month);
 }
-// Any edit invalidates the affected approval and strips impossible duties.
-// Gaps stay visible until the planner picks a replacement or accepts a repair.
+// Stage an edit, clean invalid duties, then check the entire snapshot before saving.
 function commit(fn, message, scope = month) {
-  const before = summary.gaps.length;
-  undo = JSON.stringify(db);
-  fn();
-  for (const [m, plan] of Object.entries(db.months)) {
-    if (scope !== 'all' && m !== scope) continue;
-    db.final[m] = false;
-    for (const d of dates(m)) plan[d] = inspect(db, d, plan[d]).clean;
+  const before = summary.needed - summary.filled,
+    original = JSON.stringify(db);
+  const reopened = [];
+  try {
+    fn();
+    for (const [m, plan] of Object.entries(db.months)) {
+      if (scope !== 'all' && m !== scope && !(Array.isArray(scope) && scope.includes(m))) continue;
+      if (db.final[m]) reopened.push(m);
+      db.final[m] = false;
+      for (const d of dates(m)) plan[d] = inspect(db, d, plan[d]).clean;
+    }
+    RosterSchema.validate(db);
+  } catch (ex) {
+    db = JSON.parse(original);
+    const explanation =
+      ex instanceof TypeError || ex instanceof RangeError
+        ? ex.message
+        : 'Check your changes and try again.';
+    if ($('error')) err(explanation);
+    else notify(explanation);
+    return false;
   }
-  save();
+  undo = original;
+  if (save() === false) return false;
   closeModal();
   render();
-  const delta = summary.gaps.length - before;
+  const delta = summary.needed - summary.filled - before;
   notify(
     message +
       (delta
         ? ` · ${Math.abs(delta)} ${delta > 0 ? 'new' : 'resolved'} gap${Math.abs(delta) > 1 ? 's' : ''}`
-        : ''),
+        : '') +
+      (reopened.length ? ' · Reopened ' + reopened.join(', ') : ''),
   );
+  return true;
 }
+
 function nav(target, filters = {}) {
+  gridPage = 0;
   view = target;
   filter = filters;
+  const fragment = target.toLowerCase().replace(' ', '-');
+  if (location.hash !== '#' + fragment)
+    try {
+      history.replaceState(null, '', '#' + fragment);
+    } catch {}
   closeModal();
   render();
   window.scrollTo(0, 0);
 }
+function readRoute() {
+  const target = Object.keys(tabs).find(
+    (x) => x.toLowerCase().replace(' ', '-') === location.hash.slice(1),
+  );
+  if (target) {
+    view = target;
+    filter = {};
+    gridPage = 0;
+  }
+}
 function changeMonth(m) {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(m) || +m.slice(0, 4) < 1900 || +m.slice(0, 4) > 9999) return;
   month = m;
+  gridPage = 0;
+  try {
+    localStorage.setItem('shiftwell-period', m);
+  } catch {}
   filter = {};
   render();
 }
@@ -150,6 +214,11 @@ function render() {
       : null;
   summary = analyze();
   const active = !!db.months[month];
+  const warning = storageWarning ? note(esc(storageWarning), true) : '';
+  const problems = active && (!summary.needed || summary.setup.length || summary.errors.length);
+  const setup = problems
+    ? `<div class="note warning statusbar">${icon('TriangleAlert')} <span>${!summary.needed ? 'No scheduled demand.' : esc(summary.setup[0] || 'Check invalid assignments.')} Finalization blocked.</span> ${btn('Review', 'issues', '', 'link')}</div>`
+    : '';
   $('header').innerHTML =
     `<div class="bar"><div class="logo"><img src="logo.svg" width="35" alt="">Shiftwell</div><nav>${Object.entries(
       tabs,
@@ -157,12 +226,14 @@ function render() {
       .map(([k, ic]) => btn(k, 'nav:' + k, ic, k === view ? 'active' : ''))
       .join(
         '',
-      )}</nav><div class="row tools"><span class="muted">${icon(saved ? 'CheckCheck' : 'CircleAlert', 16)} ${saved ? 'Saved locally' : 'Session only'}</span>${ib('help', 'CircleHelp', 'Planner guide')}<span class="avatar user">OM</span></div></div>`;
+      )}</nav><div class="row tools"><span class="muted">${icon(saved ? 'CheckCheck' : 'CircleAlert', 16)} ${saved ? 'Saved locally' : 'Session only'}</span>${ib('cloud', 'Layers', 'Workspace checkpoints')}${ib('help', 'CircleHelp', 'Planner guide')}<span class="avatar user" title="Demo workspace">OM</span></div></div>`;
   const header = `<div class="pagehead"><div class="row"><h1>${{ Roster: 'Monthly roster', Coverage: 'Coverage', Team: 'Team & brands', Rules: 'Coverage rules', 'Time off': 'Time off' }[view]}</h1>${['Roster', 'Coverage'].includes(view) ? `<span class="pill ${db.final[month] ? 'green' : 'gold'}">${!active ? 'Not generated' : db.final[month] ? 'Final' : 'Draft'}</span>` : ''}</div>
  <div class="row actions">${undo ? ib('undo', 'Undo2', 'Undo last change') : ''}${view !== 'Team' ? `<div class="month">${ib('prev', 'ChevronLeft', 'Previous month')}<label>${icon('CalendarDays')} ${monthName()}<input id="period" type="month" aria-label="Planning month" min="1900-01" max="9999-12" value="${month}"></label>${ib('next', 'ChevronRight', 'Next month')}</div>` : ''}
  ${view === 'Team' ? btn('Add ' + { Employees: 'employee', Brands: 'brand', Processes: 'process', Pods: 'pod' }[section], 'edit:' + mapping[section], 'Plus', 'primary') : view === 'Rules' ? btn('Add rule', 'edit:rules', 'Plus', 'primary') : view === 'Time off' ? btn('Add holiday', 'holiday', 'Plus') + btn('Add time off', 'leave', 'Plus', 'primary') : btn('Export', 'export', 'Download', '', active ? '' : 'disabled') + btn('Generate roster', 'generate', 'Sparkles', 'primary')}</div></div>`;
   $('app').innerHTML =
     header +
+    warning +
+    setup +
     (view === 'Team'
       ? team()
       : view === 'Rules'
@@ -193,7 +264,7 @@ function stats() {
       '',
       'metric',
     );
-  return `<div class="metrics">${metric('Users', 'blue', 'Employees', vals(db.people).length, vals(db.pods).length + ' pods · ' + vals(db.brands).length + ' brands', 'nav:Team')}${metric('ShieldCheck', 'green', 'Shift coverage', a.needed ? ((a.filled / a.needed) * 100).toFixed(2).replace(/\.00$/, '') + '%' : '—', a.filled + ' of ' + a.needed + ' positions filled', 'nav:Coverage')}${metric('TriangleAlert', miss ? 'red' : 'green', 'Coverage gaps', miss, miss ? 'Review missing staff' : 'All shifts covered', 'issues')}${metric('Umbrella', 'purple', 'Time off', a.off, 'Approved employee-days', 'nav:Time off')}</div>`;
+  return `<div class="metrics">${metric('Users', 'blue', 'Employees', vals(db.people).length, vals(db.pods).length + ' pods · ' + vals(db.brands).length + ' brands', 'nav:Team')}${metric('ShieldCheck', 'green', 'Shift coverage', Planner.percent(a.filled, a.needed), a.filled + ' of ' + a.needed + ' positions filled', 'nav:Coverage')}${metric('TriangleAlert', miss ? 'red' : 'green', 'Coverage gaps', miss, miss ? 'Review missing staff' : a.ready ? 'All shifts covered' : 'Check setup', 'issues')}${metric('Umbrella', 'purple', 'Time off', a.off, 'Approved employee-days', 'nav:Time off')}</div>`;
 }
 function filterSelect(key, list, title) {
   return `<select data-filter="${key}" aria-label="${title}" class="${filter[key] ? 'selected' : ''}">${opt('', title, filter[key]) + options(named(list), filter[key])}</select>`;
@@ -228,12 +299,14 @@ function visibleTeam() {
 function workStatus(e, d) {
   const jobs = vals(summary.days[d].busy[e.id] || {}),
     why = absence(e, d);
-  if (why) return why;
+  if (why) return why === 'Outside employment' ? 'Inactive' : why;
+  if (!e.slots.length) return 'Unavailable';
   if (jobs.length) return jobs.length === 2 ? 'Working' : jobs[0].slot;
   if (db.holidays[d]) return 'Holiday';
   return 'Available';
 }
 const codes = {
+  Inactive: '×',
   Working: '✓',
   AM: 'A',
   PM: 'P',
@@ -246,6 +319,7 @@ const codes = {
   Gap: '!',
 };
 const tone = {
+  Inactive: 'off',
   Working: 'green',
   AM: 'mint',
   PM: 'mint',
@@ -282,6 +356,7 @@ function dayCell(e, d) {
 function coverageCell(r, d) {
   const n = demand(db, r, d),
     c = summary.days[d].clean[r.id]?.length || 0;
+  const staff = (summary.days[d].clean[r.id] || []).map((id) => db.people[id].name);
   const title = esc(
     fmt(d) +
       ' · ' +
@@ -291,11 +366,19 @@ function coverageCell(r, d) {
       ' ' +
       r.slot +
       ' · ' +
-      (n ? c + '/' + n : 'Closed'),
+      (n ? c + '/' + n : 'Closed') +
+      (staff.length ? ' · ' + staff.join(', ') : ''),
   );
   return `<td><button class="cell" data-act="duty:${r.id}:${d}" title="${title}" aria-label="${title}">${tile(!n ? 'Weekly off' : c < n ? 'Gap' : 'Working', n ? c + '/' + n : '–')}</button></td>`;
 }
 function schedule() {
+  const first = summary.gaps[0];
+  const focus = first
+    ? `<div class="focusbar"><span class="urgent">${icon('TriangleAlert', 17)} ${first.count ? 'Understaffed' : 'Uncovered'}</span>
+ <strong>${brand(first.r)}</strong><span>${proc(first.r)} · ${fmt(first.d)} · ${first.r.slot}</span>
+ <span>${first.count}/${first.n} filled</span>
+ ${btn(summary.gaps.length > 1 ? 'Review all gaps' : 'Review gap', summary.gaps.length > 1 ? 'issues' : 'duty:' + first.r.id + ':' + first.d, '', 'link')}</div>`
+    : '';
   const roster = view === 'Roster',
     list = roster ? visibleTeam() : visibleRules(),
     ds = dates(month);
@@ -311,15 +394,25 @@ function schedule() {
       ' Gap</span><span>' +
       tile('Weekly off') +
       ' Closed</span>';
+  const pageSize = 60;
+  const pages = Math.ceil(list.length / pageSize);
+  gridPage = Math.min(gridPage, Math.max(0, pages - 1));
+  const pager =
+    pages > 1
+      ? `<div class="row pager">${ib('page:back', 'ChevronLeft', 'Previous rows')} Page ${gridPage + 1} of ${pages} ${ib('page:forward', 'ChevronRight', 'Next rows')}</div>`
+      : '';
+  const pod = filter.pod && db.pods[filter.pod];
+  const context = pod ? `<div class="context">${esc(pod.name)} · Lead ${esc(pod.lead)}</div>` : '';
   const rows = list
+    .slice(gridPage * pageSize, gridPage * pageSize + pageSize)
     .map(
       (v) =>
         `<tr><th scope="row">${roster ? btn(person(v), 'employee:' + v.id, '', 'name') : btn(`<span><strong>${brand(v)}</strong><small>${proc(v)} · ${v.slot}</small></span>`, 'edit:rules:' + v.id, '', 'name')}</th>${ds.map((d) => (roster ? dayCell(v, d) : coverageCell(v, d))).join('')}</tr>`,
     )
     .join('');
-  return `<section class="panel">${filters(view)}<div class="legends">${legend}${roster ? '<span><i class="corner"></i>Coverage gap</span>' : ''}</div>
+  return `${focus}<section class="panel">${filters(view)}${context}${pager}<div class="legends">${legend}${roster ? '<span><i class="corner"></i>Coverage gap</span>' : ''}</div>
  <div class="gridscroll" id="scroll" data-page="${view}" data-period="${month}"><table class="grid ${roster ? '' : 'cov'}"><thead><tr><th>${roster ? 'Employee' : 'Brand / process'} <span class="count">${list.length}</span></th>${ds.map((d) => `<th class="${db.holidays[d] ? 'holiday' : weekday(d) === 0 ? 'sun' : ''}" title="${esc(db.holidays[d] || fmt(d))}"><small>${days[weekday(d)]}</small>${+d.slice(8)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table>${list.length ? '' : empty('No matching rows', 'Try clearing the filters.', btn('Clear filters', 'clear'))}</div>
- <div class="foot row"><span>${summary.backups} relief shifts · ${summary.preferences.length} preference exceptions</span><div class="row">${btn('Review issues', 'issues', 'Activity')}${btn(db.final[month] ? 'Reopen draft' : 'Finalize roster', 'final', 'CheckCheck', 'primary')}</div></div></section>`;
+ <div class="foot row"><span>${summary.backups} relief shifts · ${summary.preferences.length} preference exceptions</span><div class="row">${btn('Workload', 'balance', 'Gauge')}${btn('Review issues', 'issues', 'Activity')}${btn(db.final[month] ? 'Reopen draft' : 'Finalize roster', 'final', 'CheckCheck', 'primary')}</div></div></section>`;
 }
 
 const mapping = { Employees: 'people', Brands: 'brands', Processes: 'procs', Pods: 'pods' };
@@ -428,14 +521,17 @@ function closeModal() {
 }
 function modal(title, html, footer = '', submit, wide = false) {
   const el = $('modal');
+  el.setAttribute('aria-labelledby', 'dialog-title');
   el.className = wide ? 'wide' : '';
-  el.innerHTML = `<form id="form"><div class="row modalhead"><h2>${title}</h2>${ib('close', 'X', 'Close')}</div><div class="body">${html}<div id="error" role="alert"></div></div>${footer ? '<div class="row modalfoot">' + footer + '</div>' : ''}</form>`;
+  el.innerHTML = `<form id="form"><div class="row modalhead"><h2 id="dialog-title">${title}</h2>${ib('close', 'X', 'Close')}</div><div class="body">${html}<div id="error" role="alert"></div></div>${footer ? '<div class="row modalfoot">' + footer + '</div>' : ''}</form>`;
   $('form').onsubmit = (ev) => {
     ev.preventDefault();
-    if (submit) submit(Object.fromEntries(new FormData(ev.target)), new FormData(ev.target));
+    if (submit && ev.target === $('form'))
+      submit(Object.fromEntries(new FormData(ev.target)), new FormData(ev.target));
   };
   if (!el.open) el.showModal();
   el.querySelector('.body').scrollTop = 0;
+  el.querySelector('.modalhead button').focus({ preventScroll: true });
 }
 const submitBtn = (label = 'Save changes', left = '') =>
   left + btn('Cancel', 'close') + `<button class="primary" type="submit">${label}</button>`;
@@ -513,34 +609,83 @@ function day(id, d) {
       ),
   );
 }
+function workload() {
+  const ds = dates(month),
+    employees = view === 'Roster' ? visibleTeam() : vals(db.people);
+  const rows = employees
+    .map((e) => {
+      const work = ds.filter((day) => summary.days[day].busy[e.id]).length;
+      const fixed = ds.filter(
+        (day) =>
+          (!e.start || day >= e.start) &&
+          (!e.end || day <= e.end) &&
+          (e.off.includes(weekday(day)) || e.time[day] === 'Weekly off'),
+      ).length;
+      const exceptions = ds.filter(
+        (day) => e.pref === weekday(day) && summary.days[day].busy[e.id],
+      ).length;
+      return [esc(e.name), work, summary.load[e.id] || 0, fixed, exceptions];
+    })
+    .sort((a, b) => b[2] - a[2]);
+  modal(
+    'Workload · ' + monthName(),
+    '<p>Compare workdays and shift counts before changing weekly offs. Fixed rest days stay protected. Working on a preferred off counts once per date.</p>' +
+      table(['Employee', 'Days', 'Shifts', 'Fixed offs', 'Exceptions'], rows),
+    btn('Done', 'close', '', 'primary'),
+    null,
+    true,
+  );
+}
+function matchCapacity(d, slot) {
+  const plan = Planner.match(db, d, slot);
+  return vals(db.rules)
+    .filter((r) => r.slot === slot)
+    .reduce((n, r) => n + demand(db, r, d) - (plan[r.id]?.length || 0), 0);
+}
 function duty(k, d) {
   const r = db.rules[k],
     a = summary.days[d],
     ids = a.clean[k] || [],
     n = demand(db, r, d);
-  const pool = vals(db.people).filter(
-    (e) =>
-      !ids.includes(e.id) &&
-      (r.owners.includes(e.id) || (e.pod === db.brands[r.brand].pod && e.skills.includes(r.proc))),
-  );
-  const reason = (e) => {
-    const other = a.busy[e.id]?.[r.slot];
-    return (
-      block(db, e, r, d) ||
-      (other ? 'Busy at ' + db.brands[other.brand].name + ' · ' + db.procs[other.proc].name : '')
-    );
-  };
-  pool.sort(
-    (a, b) =>
-      Number(!!reason(a)) - Number(!!reason(b)) ||
-      Number(!r.owners.includes(a.id)) - Number(!r.owners.includes(b.id)),
-  );
+  const pool = Planner.candidates(db, r, d, a, summary.load);
+  const available = pool.filter((x) => !x.reason);
+  const missing = n - ids.length;
+  const best = missing ? matchCapacity(d, r.slot) : 0;
+  const recommendation = !missing
+    ? ''
+    : note(
+        `<strong>${ids.length ? 'Staffing shortage' : 'No coverage'} · ${missing} missing</strong><br>${available.length} qualified and free now. ${available.length >= missing ? 'Assign below or preview a repair.' : best ? 'Even after reassignment, this ' + r.slot + ' shift across all brands is short by ' + best + '. Confirm extra trained staff or escalate the requirement.' : 'A reshuffle can cover all duties. Preview the repair.'}`,
+        true,
+      );
+
   modal(
     brand(r) + ' · ' + r.slot,
     `<p>${proc(r)} · ${fmt(d)} · ${cal[r.calendar]}</p>
  ${note(n ? ids.length + ' of ' + n + ' required positions filled' : 'Closed on this date', ids.length < n)}
- ${ids.map((id) => line(person(db.people[id], r.owners.includes(id) ? 'Direct allocation' : 'Pod relief'), btn('Remove', 'remove:' + k + ':' + d + ':' + id, '', 'danger'))).join('')}
- ${n ? `<h3>Eligible staff & availability</h3>${ids.length === n ? '<p>Remove an assignment to release a position.</p>' : ''}${pool.map((e) => line(person(e, (r.owners.includes(e.id) ? 'Direct' : 'Pod relief') + (e.pref === weekday(d) ? ' · Prefers off' : '')), reason(e) ? '<span class="reason">' + esc(reason(e)) + '</span>' : ids.length < n ? btn('Assign', 'assign:' + k + ':' + d + ':' + e.id, 'Plus', 'primary') : 'Available')).join('') || '<p>No other trained staff. Add an owner or qualify a pod backup.</p>'}` : ''}`,
+ ${recommendation}${ids.map((id) => line(person(db.people[id], r.owners.includes(id) ? 'Direct allocation' : 'Pod relief'), btn('Remove', 'remove:' + k + ':' + d + ':' + id, '', 'danger'))).join('')}
+ ${
+   n
+     ? `<h3>Eligible staff & availability</h3>${ids.length === n ? '<p>Remove an assignment to release a position.</p>' : ''}${
+         pool
+           .map(({ e, owner, reason, shifts, capacity, preferred }) =>
+             line(
+               person(
+                 e,
+                 (owner ? 'Direct' : 'Pod relief') +
+                   (preferred ? ' · Prefers off' : '') +
+                   (reason
+                     ? ''
+                     : ' · ' + shifts + ' shifts this month · ' + capacity + ' free today'),
+               ),
+               reason
+                 ? '<span class="reason">' + esc(reason) + '</span>'
+                 : btn('Assign', 'assign:' + k + ':' + d + ':' + e.id, 'Plus', 'primary'),
+             ),
+           )
+           .join('') || '<p>No other trained staff. Add an owner or qualify a pod backup.</p>'
+       }`
+     : ''
+ }`,
     btn('Edit rule', 'edit:rules:' + k, 'Pencil') +
       (ids.length < n
         ? btn('Repair day', 'repair:' + d, 'RefreshCw', 'primary')
@@ -552,15 +697,34 @@ function issues() {
   modal(
     'Roster review',
     note(
-      gaps.length
-        ? 'Finalization blocked. ' + gaps.length + ' staffing requirements are short.'
+      !summary.ready
+        ? 'Finalization blocked. ' +
+            (gaps.length
+              ? summary.needed -
+                summary.filled +
+                ' unfilled positions across ' +
+                gaps.length +
+                ' duties. '
+              : '') +
+            (!summary.needed ? 'Add at least one operating day. ' : '') +
+            summary.setup.map(esc).join(' · ') +
+            (summary.errors.length ? ' Invalid assignments detected.' : '')
         : 'Every required position is covered.',
-      !!gaps.length,
+      !summary.ready,
     ) +
       gaps
         .map(({ r, d, count, n }) =>
           line(
-            dutyLabel(r) + '<small>' + fmt(d) + ' · ' + count + '/' + n + ' filled</small>',
+            dutyLabel(r) +
+              '<small>' +
+              fmt(d) +
+              ' · ' +
+              count +
+              '/' +
+              n +
+              ' filled · ' +
+              (count ? 'Partial' : 'Uncovered') +
+              '</small>',
             btn('Resolve', 'duty:' + r.id + ':' + d, '', 'primary'),
           ),
         )
@@ -574,6 +738,17 @@ function issues() {
     gaps.length
       ? btn('Show gaps', 'showgaps') + btn('Repair affected days', 'repair', 'RefreshCw', 'primary')
       : btn('Done', 'close', '', 'primary'),
+  );
+}
+function preparePlan(repair, d) {
+  // Yield a paint on large datasets. Use the current inputs only if still open.
+  if (vals(db.people).length < 100 && vals(db.rules).length < 100) return planDialog(repair, d);
+  modal('Preparing roster', '<p role="status">Checking eligibility and capacity…</p>');
+  const form = $('form');
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      if (form === $('form') && $('modal').open) planDialog(repair, d);
+    }),
   );
 }
 function planDialog(repair, d) {
@@ -611,25 +786,34 @@ function planDialog(repair, d) {
         );
     }
   }
+  const comparison = Planner.audit(db, month, next);
   modal(
     repair ? 'Repair coverage' : 'Generate roster',
     `<p>${monthName()} · ${daysToFix.length} day${daysToFix.length === 1 ? '' : 's'} · Entire team</p>${note(`${before} open before · ${after} after<br>${added} assignments added · ${removed} removed`, after > 0)}
- <p>${repair ? 'Only affected dates are optimized. Existing assignments are kept where possible.' : 'Rebuilds this month from current rules. Manual shift changes may be replaced. Approved time off stays in place.'}</p>${after ? '<p>Some shifts still need staff. Review eligibility and availability before finalizing.</p>' : ''}
+ <small>Monthly relief shifts ${summary.backups} → ${comparison.backups} · Preferred-off exceptions ${summary.preferences.length} → ${comparison.preferences.length}</small>
+ <p>${repair ? 'Only affected dates are optimized. Existing assignments are kept where possible.' : 'Rebuilds this month from current rules. Manual shift changes may be replaced. Approved time off stays in place.'}</p>${after ? '<p>Staffing is insufficient under the current rules. Review the uncovered shifts and confirm trained relief before finalizing.</p>' : ''}
  ${changes.length ? '<h3>Assignment changes · first ' + changes.length + '</h3>' + changes.join('') : '<p>No assignments would change.</p>'}`,
-    submitBtn(repair ? 'Apply repair' : 'Generate roster'),
-    () =>
-      commit(
+    repair && !added && !removed
+      ? btn('Review issues', 'issues', 'Activity', 'primary')
+      : submitBtn(repair ? 'Apply repair' : 'Generate roster'),
+    () => {
+      if (repair && !added && !removed) return issues();
+      return commit(
         () => {
           db.months[month] = next;
         },
         repair ? 'Repair applied' : 'Roster generated',
-      ),
+      );
+    },
   );
 }
 
-function leave(id = Object.keys(db.people)[0], d = month + '-01') {
+function leave(id, d) {
+  const editing = !!id && !!d;
+  id ??= Object.keys(db.people)[0];
+  d ??= month + '-01';
   if (!id) return notify('Add an employee first');
-  const existing = db.people[id].time[d];
+  const existing = editing && db.people[id].time[d];
   modal(
     existing ? 'Edit time off' : 'Add time off',
     field('Employee', select('person', named(db.people), id)) +
@@ -643,15 +827,20 @@ function leave(id = Object.keys(db.people)[0], d = month + '-01') {
     (f) => {
       const range = dateRange(f.start, f.end);
       if (!range.length) return err('Choose 1–366 days in chronological order.');
+      const collisions = range.filter(
+        (day) => db.people[f.person].time[day] && !(existing && id === f.person && day === d),
+      );
+      if (collisions.length)
+        return err('Existing time off on ' + collisions[0] + '. Edit or clear that entry first.');
       commit(
         () => {
           if (existing) delete db.people[id].time[d];
           for (const day of range) db.people[f.person].time[day] = f.kind;
         },
         'Time off approved',
-        'all',
+        [d, ...range].map((day) => day.slice(0, 7)),
       );
-      if (summary.gaps.some((g) => range.includes(g.d))) issues();
+      if (db.months[month] && summary.gaps.some((g) => range.includes(g.d))) issues();
     },
   );
   const preview = () => {
@@ -670,28 +859,21 @@ function leave(id = Object.keys(db.people)[0], d = month + '-01') {
         affected.length > 0,
       ) +
       affected.slice(0, 10).join('') +
-      '<small>Existing exceptions in this range will be replaced. Clearing time off restores eligibility. Use repair to fill vacated shifts.</small>';
+      '<small>Existing time off is protected against overlap. Clearing time off restores eligibility. Use repair to fill vacated shifts.</small>';
   };
   $('form').oninput = (ev) => {
     const el = $('form').elements;
-    if (ev.target.name === 'start' && el.start.value > el.end.value) el.end.value = el.start.value;
+    if (ev.target.name === 'start' && (el.start.value > el.end.value || el.end.value === d))
+      el.end.value = el.start.value;
     preview();
   };
   preview();
 }
-function dateRange(a, b) {
-  if (!a || !b || a > b) return [];
-  const out = [];
-  for (let t = Date.parse(a); t <= Date.parse(b); t += 86400000) {
-    if (out.length >= 366) return [];
-    out.push(new Date(t).toISOString().slice(0, 10));
-  }
-  return out;
-}
+const dateRange = Planner.dateRange;
 function holiday(d) {
   modal(
     d ? 'Edit holiday' : 'Add holiday',
-    field('Name', input('title', db.holidays[d])) +
+    field('Name', input('title', db.holidays[d], 'text', 'required maxlength=100')) +
       field('Date', input('date', d || month + '-01', 'date')) +
       note('Changes apply to all calendars. Date-specific staffing overrides remain in force.'),
     submitBtn('Save holiday', d ? btn('Remove', 'delholiday:' + d, 'Trash2', 'danger') : ''),
@@ -704,7 +886,7 @@ function holiday(d) {
           db.holidays[f.date] = f.title.trim();
         },
         'Holiday saved',
-        'all',
+        [d || f.date, f.date].map((v) => v.slice(0, 7)),
       );
     },
   );
@@ -724,9 +906,15 @@ function edit(k, id) {
   let form =
     k === 'rules' ? '' : field('Name', input('title', x.name, 'text', 'required maxlength="55"'));
   if (['people', 'brands'].includes(k)) form += field('Pod', select('pod', named(db.pods), x.pod));
-  if (k === 'pods') form += field('Pod lead', input('lead', x.lead));
+  if (k === 'pods')
+    form += field('Pod lead', input('lead', x.lead, 'text', 'required maxlength=100'));
   if (k === 'people')
-    form += `<h3>Fixed weekly offs</h3>${checkboxes('off', days, x.off || [0])}${field('Preferred off · optional', select('pref', { '-1': 'None', ...days }, x.pref ?? -1))}<h3>Available shifts</h3>${checkboxes('slots', { AM: 'AM · 09–13', PM: 'PM · 14–18' }, x.slots || ['AM', 'PM'])}<h3>Relief skills within this pod</h3>${checkboxes('skills', named(db.procs), x.skills || [])}<p>Direct owners are assigned in Rules. Relief skills authorize additional cover across the selected pod.</p>`;
+    form +=
+      pair(
+        field('Start date · optional', input('start', x.start, 'date', '')),
+        field('Last day · optional', input('end', x.end, 'date', '')),
+      ) +
+      `<h3>Fixed weekly offs</h3>${checkboxes('off', days, x.off || [0])}${field('Preferred off · optional', select('pref', { '-1': 'None', ...days }, x.pref ?? -1))}<h3>Available shifts</h3>${checkboxes('slots', { AM: 'AM · 09–13', PM: 'PM · 14–18' }, x.slots || ['AM', 'PM'])}<h3>Relief skills within this pod</h3>${checkboxes('skills', named(db.procs), x.skills || [])}<p>Direct owners are assigned in Rules. Relief skills authorize additional cover across the selected pod.</p>`;
   if (k === 'rules')
     form =
       pair(
@@ -769,6 +957,8 @@ function edit(k, id) {
       if (k === 'people')
         Object.assign(record, {
           time: x.time || {},
+          start: f.start,
+          end: f.end,
           pref: +f.pref,
           off: fd.getAll('off').map(Number),
           slots: fd.getAll('slots'),
@@ -894,7 +1084,7 @@ function exportCSV(type) {
 function help() {
   modal(
     'Planner guide',
-    `<h3>1. Generate a month</h3><p>Choose a month and generate the roster. Each person can work one AM and one PM duty per day. A dot means available without a duty.</p><h3>2. Review exceptions</h3><p>Open Coverage gaps for missing positions. Assign a trained backup or repair affected dates. A fixed off blocks scheduling. A preferred off can be overridden for coverage.</p><h3>3. Try a change</h3><p>In January 2027, click Aanya Shah on 7 January. Add leave and check both Bloom &amp; Co duties. Repair just that day. The separate 19 January shortage needs more staff.</p><h3>4. Manage data</h3><p>Set relief skills in Team and direct owners in Rules. Brand and process filters show matching people with their other work dimmed. Totals and exports cover the company.</p>${note('This fictional workspace is saved only in this browser. Reset replaces local edits.')}`,
+    `<h3>1. Generate a month</h3><p>Choose a month and generate the roster. Each person can work one AM and one PM duty per day. A dot means available without a duty.</p><h3>2. Review exceptions</h3><p>Open Coverage gaps for missing positions. Assign a trained backup or repair affected dates. A fixed off blocks scheduling. A preferred off can be overridden for coverage.</p><h3>3. Try a change</h3><p>In January 2027, click Aanya Shah on 7 January. Add leave and check both Bloom &amp; Co duties. Repair just that day. The separate 19 January shortage needs more staff.</p><h3>4. Manage data</h3><p>Set relief skills in Team and direct owners in Rules. Brand and process filters show matching people with their other work dimmed. Totals and exports cover the company.</p>${note('Saved in this browser by default. Use Workspace checkpoints for an explicit server copy. Reset replaces local edits.')}`,
     btn('Reset sample', 'reset', 'RotateCcw') + btn('Got it', 'close', '', 'primary'),
   );
 }
@@ -905,9 +1095,27 @@ document.addEventListener('click', (ev) => {
     } catch {}
   }
   const b = ev.target.closest('[data-act]');
-  if (!b) return;
+  if (!b || !b.isConnected || b.disabled || b.closest('[aria-busy=true]')) return;
   const [a, x, y, z] = b.dataset.act.split(':');
   switch (a) {
+    case 'cloud':
+      checkpointDialog();
+      break;
+    case 'reveal': {
+      const field = $('form').elements.access;
+      field.type = field.type === 'password' ? 'text' : 'password';
+      b.textContent = field.type === 'password' ? 'Show key' : 'Hide key';
+      if (field.type === 'text') field.select();
+      break;
+    }
+    case 'sync':
+      confirmCheckpoint(x);
+      break;
+    case 'page':
+      gridPage = Math.max(0, gridPage + (x === 'forward' ? 1 : -1));
+      render();
+      $('scroll').scrollTop = 0;
+      break;
     case 'nav':
       if (x === 'Team') section = 'Employees';
       nav(x);
@@ -937,6 +1145,7 @@ document.addEventListener('click', (ev) => {
       nav('Roster', { pod: x });
       break;
     case 'clear':
+      gridPage = 0;
       filter = {};
       render();
       break;
@@ -956,10 +1165,27 @@ document.addEventListener('click', (ev) => {
       holiday(x);
       break;
     case 'delholiday':
-      commit(() => delete db.holidays[x], 'Holiday removed', 'all');
+      modal(
+        'Remove holiday?',
+        note(
+          esc(db.holidays[x]) +
+            ' will become an ordinary calendar day. Check coverage after removing.',
+          true,
+        ),
+        submitBtn('Remove holiday'),
+        () => commit(() => delete db.holidays[x], 'Holiday removed', x.slice(0, 7)),
+      );
       break;
     case 'clearleave':
-      commit(() => delete db.people[x].time[y], 'Time off cleared', 'all');
+      modal(
+        'Clear time off?',
+        note(
+          esc(db.people[x].name) + ' · ' + fmt(y) + '. Existing gaps will still need review.',
+          true,
+        ),
+        submitBtn('Clear time off'),
+        () => commit(() => delete db.people[x].time[y], 'Time off cleared', y.slice(0, 7)),
+      );
       break;
     case 'edit':
       x === 'time' ? leave(y, z) : edit(x, y);
@@ -1008,17 +1234,20 @@ document.addEventListener('click', (ev) => {
       }, 'Shift assigned');
       break;
     }
+    case 'balance':
+      workload();
+      break;
     case 'generate':
-      planDialog(false);
+      preparePlan(false);
       break;
     case 'repair':
-      planDialog(true, x);
+      preparePlan(true, x);
       break;
     case 'undo':
       if (undo) {
         db = JSON.parse(undo);
         undo = null;
-        save();
+        if (save() === false) return;
         render();
         notify('Last change undone');
       }
@@ -1029,6 +1258,11 @@ document.addEventListener('click', (ev) => {
         note('All locally saved months, rules and team edits will be replaced.', true),
         submitBtn('Restore sample'),
         () => {
+          damaged = false;
+          storageWarning = '';
+          try {
+            localStorage.setItem('shiftwell-period', '2027-01');
+          } catch {}
           db = sample();
           month = '2027-01';
           db.months[month] = generate(db, month);
@@ -1039,11 +1273,11 @@ document.addEventListener('click', (ev) => {
       );
       break;
     case 'final':
-      if (summary.gaps.length) issues();
+      if (!summary.ready) issues();
       else {
         db.final[month] = !db.final[month];
         undo = null;
-        save();
+        if (save() === false) return;
         render();
         notify(
           db.final[month] ? 'Roster finalized · future edits reopen the draft' : 'Reopened draft',
@@ -1065,8 +1299,14 @@ document.addEventListener('click', (ev) => {
 });
 document.addEventListener('change', (ev) => {
   const el = ev.target;
-  if (el.id === 'period') changeMonth(el.value);
+  if (el.id === 'period') {
+    if (!Planner.monthOK(el.value)) {
+      el.value = month;
+      notify('Select a month between 1900 and 9999.');
+    } else changeMonth(el.value);
+  }
   if (el.dataset.filter) {
+    gridPage = 0;
     filter[el.dataset.filter] = el.value;
     render();
   }
@@ -1074,18 +1314,139 @@ document.addEventListener('change', (ev) => {
 document.addEventListener('input', (ev) => {
   if (ev.target.id !== 'search') return;
   const pos = ev.target.selectionStart;
+  gridPage = 0;
   filter.q = ev.target.value;
   render();
   $('search').focus();
   $('search').setSelectionRange(pos, pos);
 });
 window.addEventListener('storage', (e) => {
-  if (e.key === storeKey && e.newValue) {
-    db = JSON.parse(e.newValue);
+  if (e.key === storeKey || e.key === null) {
+    try {
+      lastRaw = localStorage.getItem(storeKey);
+      db = lastRaw === null ? seed() : RosterSchema.validate(JSON.parse(lastRaw));
+      damaged = false;
+      saved = true;
+      storageWarning = '';
+    } catch {
+      damaged = true;
+      saved = false;
+      storageWarning = 'Invalid data from another tab. Reset or restore a checkpoint to save.';
+    }
     undo = null;
     closeModal();
     render();
     notify('Updated from another tab');
   }
 });
+window.addEventListener('hashchange', () => {
+  closeModal();
+  readRoute();
+  render();
+});
+readRoute();
 render();
+
+$('modal').addEventListener('cancel', (ev) => {
+  if ($('form')?.getAttribute('aria-busy')) ev.preventDefault();
+});
+function checkpointDialog() {
+  const state = Checkpoints.current();
+  const hint = state
+    ? `Saved revision ${state.revision}. Local edits stay on this device until you save again.`
+    : 'Create a server copy to open this roster on another device.';
+  modal(
+    'Workspace checkpoints',
+    `<p>${hint}</p>${note('Use fictional data only. Anyone with the workspace key can read, replace or delete its server copy. Keep it private.')}
+  ${state ? line('Current checkpoint', btn('Save latest', 'sync:save', 'Check', 'primary')) : ''}
+  ${field('Workspace key', input('access', state?.key || '', 'password', 'autocomplete="off" minlength="64" maxlength="64" spellcheck="false"'))}
+  <div class="row">${btn('Show key', 'reveal')}${btn('Load by key', 'sync:load', 'FolderOpen')}</div>
+  ${state ? line('Delete saved server copy', btn('Delete', 'sync:delete', 'Trash2', 'danger')) : ''}
+  <small>Loading replaces this browser’s working copy. Resetting the sample leaves the server copy unchanged. Keep your key to return to it.</small>`,
+    btn('Close', 'close') + btn('Create checkpoint', 'sync:new', 'Plus', 'primary'),
+  );
+}
+function confirmCheckpoint(action) {
+  const stored = Checkpoints.current();
+  const chosen = $('form').elements.access.value.trim();
+  const state =
+    action === 'new'
+      ? { key: Checkpoints.createKey(), revision: 0 }
+      : action === 'load'
+        ? { key: chosen }
+        : stored;
+  if (!state || !Checkpoints.valid(state.key))
+    return err('Enter the full 64-character workspace key.');
+  if (['save', 'delete'].includes(action) && chosen !== stored.key)
+    return err('Load the new key first or reopen this dialog to use the current key.');
+  const labels = {
+    new: 'Create checkpoint',
+    save: 'Save latest',
+    load: 'Load checkpoint',
+    delete: 'Delete checkpoint',
+  };
+  const details = {
+    new: 'Send this fictional workspace to the server as a separate copy. Keep any previous key before creating a new one.',
+    save: 'Replace the server copy with the current roster, rules and people.',
+    load: 'Replace local data and discard unsaved changes on this device. Your previous local copy will be available via Undo.',
+    delete: 'Permanently delete the current server copy. Local data stays on this device.',
+  };
+  modal(
+    labels[action],
+    note(details[action], action === 'delete' || action === 'load'),
+    submitBtn(labels[action]),
+    async () => {
+      const form = $('form'),
+        send = form.querySelector('[type=submit]');
+      if (send.disabled) return;
+      const original = JSON.stringify(db);
+      send.disabled = true;
+      send.textContent = 'Working…';
+      form.setAttribute('aria-busy', 'true');
+      const method = action === 'delete' ? 'DELETE' : action === 'load' ? 'GET' : 'PUT';
+      try {
+        const data = await Checkpoints.request(method, state, method === 'PUT' ? db : undefined);
+        if (form !== $('form')) return;
+        if (action === 'delete') Checkpoints.remember(null);
+        else Checkpoints.remember({ key: state.key, revision: data.revision });
+        if (action === 'load') {
+          undo = original;
+          db = data.snapshot;
+          damaged = false;
+          storageWarning = '';
+          if (!db.months[month] && Object.keys(db.months).length)
+            month = Object.keys(db.months).sort().at(-1);
+          if (save() === false) return;
+          try {
+            localStorage.setItem('shiftwell-period', month);
+          } catch {}
+          nav('Roster');
+        } else if (action === 'delete') closeModal();
+        else checkpointDialog();
+        notify(
+          action === 'delete'
+            ? 'Checkpoint deleted'
+            : (action === 'load' ? 'Loaded' : 'Saved') + ' revision ' + data.revision,
+        );
+      } catch (error) {
+        if (form !== $('form')) return;
+        send.disabled = false;
+        send.textContent = labels[action];
+        form.removeAttribute('aria-busy');
+        err(
+          error.name === 'QuotaExceededError'
+            ? 'Save could not be recorded in this browser. Keep your key before closing.'
+            : error.message,
+        );
+        if (action === 'new' && !form.querySelector('[name=backupKey]'))
+          $('error').insertAdjacentHTML(
+            'afterend',
+            field(
+              'Recovery key if the request timed out',
+              input('backupKey', state.key, 'text', 'readonly'),
+            ),
+          );
+      }
+    },
+  );
+}

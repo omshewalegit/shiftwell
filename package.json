@@ -3,9 +3,15 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "test": "node --test tests/engine.test.js && node tests/workflow.cjs"
+    "build": "node scripts/build.mjs",
+    "test": "npm run build && node --test tests/*.test.* && node tests/workflow.cjs",
+    "coverage": "npm run build && node --test --experimental-test-coverage --test-coverage-include=engine.js --test-coverage-lines=95 --test-coverage-branches=95 tests/*.test.*",
+    "bench": "node tests/benchmark.cjs",
+    "test:browser": "python3 tests/browser.py",
+    "test:ux": "python3 tests/usability.py"
   },
   "devDependencies": {
+    "axe-core": "^4.14.1",
     "jsdom": "31.3.0"
   }
 }

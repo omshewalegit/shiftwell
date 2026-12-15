@@ -21,7 +21,7 @@ w.addEventListener('error', (e) => {
   process.exit(1);
 });
 w.eval(
-  ['icons', 'engine', 'sample', 'app']
+  ['icons', 'engine', 'schema', 'cloud', 'sample', 'app']
     .map((k) => fs.readFileSync(dir + k + '.js', 'utf8'))
     .join('\n;\n') + '\nwindow.snapshotState=()=>({db,summary,view,month})',
 );

@@ -1,0 +1,276 @@
+1
+00:00:00,300 --> 00:00:04,300
+Welcome to Shiftwell, a monthly roster planner for customer operations.
+
+2
+00:00:04,300 --> 00:00:06,722
+The question behind this project is simple.
+
+3
+00:00:06,722 --> 00:00:10,610
+When someone takes a day off, which customer commitments are at risk?
+
+4
+00:00:11,400 --> 00:00:13,873
+Here are the forty people in our fictional team.
+
+5
+00:00:13,873 --> 00:00:16,964
+Twenty of the twenty five brands have a single direct owner.
+
+6
+00:00:16,964 --> 00:00:20,827
+Eight trained relief employees can back up processes within their own pods.
+
+7
+00:00:21,600 --> 00:00:22,826
+Each pod has a lead.
+
+8
+00:00:22,826 --> 00:00:28,403
+Opening a pod filters the same company roster, so a manager can review just their own team.
+
+9
+00:00:29,200 --> 00:00:32,510
+In the Orchid pod, a check means both shifts are filled.
+
+10
+00:00:32,510 --> 00:00:36,115
+Letters A and P indicate a single morning or afternoon shift.
+
+11
+00:00:36,115 --> 00:00:37,652
+A dash is a fixed day off.
+
+12
+00:00:38,500 --> 00:00:41,428
+The operating calendar belongs to each process.
+
+13
+00:00:41,428 --> 00:00:45,726
+Bloom and Company needs customer support every day, even on holidays.
+
+14
+00:00:45,726 --> 00:00:48,529
+Cart recovery closes on Sundays and holidays.
+
+15
+00:00:48,529 --> 00:00:51,457
+Clayhouse works Sundays but closes on holidays.
+
+16
+00:00:52,300 --> 00:00:54,317
+Urban Thread uses three people.
+
+17
+00:00:54,317 --> 00:00:58,936
+Their morning support queue usually needs two, but only one on Sundays.
+
+18
+00:00:58,936 --> 00:01:02,319
+A special event on January ninth requires all three.
+
+19
+00:01:03,100 --> 00:01:04,771
+These minimums are editable.
+
+20
+00:01:04,771 --> 00:01:09,961
+A date override takes priority, then the operating calendar and weekday minimums apply.
+
+21
+00:01:09,961 --> 00:01:12,109
+Owners can be added or removed here.
+
+22
+00:01:12,900 --> 00:01:17,039
+Planned leave, compensation days, and unavailability block assignments.
+
+23
+00:01:17,039 --> 00:01:21,120
+A public holiday only closes the processes whose contracts allow that.
+
+24
+00:01:21,900 --> 00:01:24,985
+Back on the company roster, I select January and generate.
+
+25
+00:01:24,985 --> 00:01:29,029
+The solver treats each morning and afternoon as a separate staffing problem.
+
+26
+00:01:29,800 --> 00:01:34,084
+A minimum cost flow algorithm matches qualified people to open positions.
+
+27
+00:01:34,084 --> 00:01:37,370
+Each employee has capacity for one assignment per shift.
+
+28
+00:01:37,370 --> 00:01:41,596
+The solver can move an earlier match if doing so fills another position.
+
+29
+00:01:42,400 --> 00:01:46,652
+An independent check counts twelve hundred and eighty four filled positions.
+
+30
+00:01:46,652 --> 00:01:47,491
+One is missing.
+
+31
+00:01:47,491 --> 00:01:51,351
+An almost perfect percentage can still hide a client without support.
+
+32
+00:01:52,200 --> 00:01:55,168
+The coverage view shows filled versus required staff.
+
+33
+00:01:55,168 --> 00:02:00,095
+Notice how support continues on the third and fourteenth, while cart recovery is closed.
+
+34
+00:02:00,900 --> 00:02:03,081
+Now for a change after generation.
+
+35
+00:02:03,081 --> 00:02:05,967
+Aanya is the sole owner of Bloom and Company.
+
+36
+00:02:05,967 --> 00:02:08,853
+She needs leave on Thursday, January seventh.
+
+37
+00:02:09,700 --> 00:02:14,557
+Her morning support and afternoon recovery duties do not overlap, so both are valid.
+
+38
+00:02:14,557 --> 00:02:15,656
+Let’s add time off.
+
+39
+00:02:16,500 --> 00:02:21,612
+Before approval, the impact preview identifies exactly which duties will lose coverage.
+
+40
+00:02:21,612 --> 00:02:26,194
+This prevents a change to one employee from silently breaking two commitments.
+
+41
+00:02:27,000 --> 00:02:29,646
+After approval, both assignments are removed.
+
+42
+00:02:29,646 --> 00:02:31,116
+There are now three gaps.
+
+43
+00:02:31,116 --> 00:02:33,879
+Preferences are advisory and listed separately.
+
+44
+00:02:33,879 --> 00:02:36,172
+A fixed weekly off is always protected.
+
+45
+00:02:37,000 --> 00:02:38,708
+Here are the trained backups.
+
+46
+00:02:38,708 --> 00:02:40,239
+Aanya is blocked by leave.
+
+47
+00:02:40,239 --> 00:02:44,361
+I could assign one backup manually, or repair both shifts on this day.
+
+48
+00:02:45,200 --> 00:02:48,708
+Repair proposes Naina for the morning and Aman for the afternoon.
+
+49
+00:02:48,708 --> 00:02:50,111
+No other assignments move.
+
+50
+00:02:50,111 --> 00:02:53,188
+The planner can compare the changes before applying them.
+
+51
+00:02:54,000 --> 00:02:56,970
+The purple L confirms the leave is still approved.
+
+52
+00:02:56,970 --> 00:02:58,514
+One unrelated gap remains.
+
+53
+00:02:58,514 --> 00:03:01,663
+Let’s see why the system cannot fix it automatically.
+
+54
+00:03:02,500 --> 00:03:05,198
+At Drift Shoes, the owner is on a fixed weekly off.
+
+55
+00:03:05,198 --> 00:03:07,948
+Both qualified backups are working for other brands.
+
+56
+00:03:07,948 --> 00:03:10,964
+Assigning either one again would double book that person.
+
+57
+00:03:11,800 --> 00:03:15,987
+Suppose the pod lead confirms that Yash has completed support training.
+
+58
+00:03:15,987 --> 00:03:20,763
+He already covers delivery exceptions in the afternoon, leaving his morning free.
+
+59
+00:03:21,600 --> 00:03:24,107
+Only the manager can record this qualification.
+
+60
+00:03:24,107 --> 00:03:27,788
+The algorithm does not invent skills to make the numbers look better.
+
+61
+00:03:28,600 --> 00:03:32,337
+With the skill recorded, Yash appears as an available relief employee.
+
+62
+00:03:32,337 --> 00:03:34,579
+I assign him to the open morning position.
+
+63
+00:03:35,400 --> 00:03:37,905
+The independent audit confirms full coverage.
+
+64
+00:03:37,905 --> 00:03:42,749
+Preferred days off can still be reviewed, but there are no unresolved hard constraints.
+
+65
+00:03:43,500 --> 00:03:45,299
+I can now finalize this month.
+
+66
+00:03:45,299 --> 00:03:50,454
+A future schedule change reopens the draft, so a stale approval cannot hide a new gap.
+
+67
+00:03:51,300 --> 00:03:56,303
+The team roster and the client coverage audit are available as separate CSV files.
+
+68
+00:03:56,303 --> 00:04:01,855
+This demo stores changes in the current browser, so reviewers can experiment independently.
+
+69
+00:04:01,855 --> 00:04:03,258
+Thank you for watching.
+

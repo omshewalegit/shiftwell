@@ -1,6 +1,6 @@
 # Shiftwell
 
-[Open the live planner](https://shiftwell-ops-planner.pointyhaven16.chatgpt.site) · [Approach note](APPROACH.md)
+[Open the live planner](https://shiftwell-ops-planner.pointyhaven16.chatgpt.site) · [Demo video, 4 min 04 sec](https://github.com/omshewalegit/shiftwell/raw/refs/heads/main/docs/walkthrough.mp4) · [Approach note](APPROACH.md) · [PDF](docs/approach.pdf)
 
 A browser-based monthly roster for D2C operations. The January 2027 example opens with **1,284 of 1,285 positions filled**. The missing position is a whole morning of support for Drift Shoes. The manager can trace it to a weekly off and two occupied backups.
 
